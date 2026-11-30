@@ -125,6 +125,16 @@ def test_snapshot_matches_pid_and_chooses_one_toplevel_by_exact_title(tmp_path, 
     }
 
 
+def test_a_long_text_is_read_whole(tmp_path, monkeypatch):
+    # A text editor's body is one text element: the rest of a long document must not be left behind.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    fake = FakeBus()
+    body = "line of a long document\n" * 400
+    fake.text["/button"] = body
+    tree = a11y.snapshot(window(), bus=fake)
+    assert tree.children[0].text == body
+
+
 def test_a_child_a_selection_reports_as_chosen_is_selected(tmp_path, monkeypatch):
     # A GTK combo box reports its active item only through its Selection: the item has no selected state itself.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
