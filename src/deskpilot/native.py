@@ -461,6 +461,7 @@ class NativeDesk(BaseDesk):
         win, cx, cy = self.point(query, *then_click, scale, shot, show, hidden=hidden)
         with self._buttons(win, False) as held:
             self._mouse(win, "move", cx, cy)
+            self._sleep(HOLD)  # as click does: the app takes the move in, and enters the control, before the press
             self._press(win, held, cx, cy, button, 1, False)
         return cx, cy
 
