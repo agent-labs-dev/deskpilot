@@ -11,7 +11,7 @@ from PIL import Image
 from deskpilot import win32
 from deskpilot.errors import Covered, NotVisible, Unavailable, error_code
 from deskpilot.hypr import Window
-from deskpilot.native import NativeDesk, Node, chord, descendants
+from deskpilot.native import HOLD, NativeDesk, Node, chord, descendants
 
 
 def window(
@@ -131,6 +131,7 @@ def test_a_hover_click_lets_the_app_take_the_move_in_before_the_press():
     d.hover("notes", 10, 10, wait=0, scale=1, then_click=(50, 40))
     names = [e[1] if e[0] == "mouse" else e[0] for e in log]
     assert names[-4:] == ["move", "sleep", "down", "up"], names
+    assert log[-3] == ("sleep", HOLD)
 
 
 def test_a_point_under_another_window_is_refused():
