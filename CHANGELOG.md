@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - `hover --click` on Windows and macOS waits as `click` does between moving onto the target and pressing, so the app has entered the control when the press arrives. The press followed the move at once, and a Tk button on a Windows runner sometimes ignored it.
+- `elements` returns an element's whole text. It cut a long document's body at 4000 characters and marked it `[truncated]`, and no call gave the rest, so a text editor's text box could not be read past its start.
 
 - The agent cursor has a look of its own: an unnamed agent's is deskpilot's mint, and each glide leaves fast and settles onto its point, taking about half as long as before. A named agent's colour now always stays clear of the unnamed one's, also when the named agent shows first.
 
