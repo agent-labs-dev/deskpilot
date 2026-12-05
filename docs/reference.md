@@ -141,8 +141,9 @@ claude mcp add deskpilot -- deskpilot mcp
 
 ## Limits
 
-- `type` can only send characters the active keymap types; a character it lacks (such as `é` on a US layout) is
-  an error rather than skipped. `paste` takes any text, except into XWayland windows and apps that hold the user's clipboard.
+- `type` can only send characters the active keymap types, or, when it lacks one, another of the user's keyboards
+  that types them all (so a tool such as `wtype`, whose keymap holds only what it types, doesn't turn the rest
+  away); a character no keyboard types (such as `é` on a US layout) is an error rather than skipped. `paste` takes any text, except into XWayland windows and apps that hold the user's clipboard.
 - Hyprland plugins load only into the exact Hyprland they were built against, so `deskpilot plugin load` builds
   one per Hyprland commit and plugin source under `~/.local/share/deskpilot`, and replaces a loaded build of
   other source.

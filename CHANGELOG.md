@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- `type` and `key` work while a virtual keyboard such as `wtype` or a dictation tool is typing. Such a keyboard has a keymap of only the characters it types, and while it was the one used last every other character failed with "no key on the active keymap gives", and a named key such as Return or ctrl could arrive as another key or not at all. When the active keymap lacks a character, or a named key there is not that key, the keys are now resolved on another of the user's keyboards that gives them all, and the target window's app gets that keymap while they are sent, then the active one back. A sequence whose keymap is rebuilt midway (a layout change) now ends with the code `stale` rather than sending keys the new keymap reads differently.
+
 - `hover --click` on Windows and macOS waits as `click` does between moving onto the target and pressing, so the app has entered the control when the press arrives. The press followed the move at once, and a Tk button on a Windows runner sometimes ignored it.
 - `elements` returns an element's whole text. It cut a long document's body at 4000 characters and marked it `[truncated]`, and no call gave the rest, so a text editor's text box could not be read past its start.
 

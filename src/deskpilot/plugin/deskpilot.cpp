@@ -362,6 +362,12 @@ namespace {
         uint32_t                           restoreXid = 0; // the X window the X focus goes back to, or 0 for none
         std::vector<uint32_t>              down; // keys this sequence holds down in the window
         xkb_state*                         xkb = nullptr;
+        // The keyboard whose keymap the keys were resolved on (resolveOnKeyboards), and so the keymap the window's client
+        // is given while a stroke is entered on it; the seat's goes back whenever the stroke's keyboards are left or
+        // given the user's modifiers (restoreKeymap). Held, not watched: each wtype run adds a keyboard and removes it
+        // when it exits, and its keymap must still be there to send for the rest of the sequence.
+        SP<IKeyboard>                      keymap;
+        std::string                        keymapText; // its xkb_v1 keymap then, which a stroke's keys stay valid for (keymapStale)
         xkb_mod_mask_t                     locked = 0; // the user's locks, which a typed character's modifiers return to
         std::chrono::steady_clock::time_point deadline;
         std::vector<std::function<void()>> heldInput;
@@ -1915,6 +1921,12 @@ namespace {
     };
     template struct SAccess<&CWLSeatProtocol::m_keyboards, SSeatKeyboards>;
 
+    // The keymap a client's wl_keyboard was sent last, which CWLKeyboardResource::sendKeymap keeps private.
+    struct SLastKeymap {
+        friend constexpr auto member(SLastKeymap);
+    };
+    template struct SAccess<&CWLKeyboardResource::m_lastKeymap, SLastKeymap>;
+
     std::vector<WP<CWLKeyboardResource>> keyboardsOf(wl_client* client) {
         std::vector<WP<CWLKeyboardResource>> out;
         for (const auto& keyboard : (*PROTO::seat).*member(SSeatKeyboards{})) {
@@ -2972,14 +2984,13 @@ namespace {
     // nothing here can tell. A client that never asked for the keyboard (one that binds a single seat), or an XWayland
     // window, is refused, never sent through another route.
     //
-    // The keymap it sends is the active keyboard's own, as the regular route's keys are resolved against.
+    // The keymap it sends is the one the stroke's keys were resolved on (SKeyOp::keymap), as on the regular route.
     std::string g_agentKeymap;
     int32_t     g_agentRate = -1, g_agentDelay = -1;
 
-    // Gives the agent seat's keyboard the active keyboard's keymap, once and again only when it changed. Clients that
-    // bound the seat before it had a keyboard are told it has one, and ask for it after this returns.
-    bool configureAgentKeymap() {
-        const auto KEYBOARD = g_pSeatManager->m_keyboard.lock();
+    // Gives the agent seat's keyboard KEYBOARD's keymap, once and again only when it changed. Clients that bound the
+    // seat before it had a keyboard are told it has one, and ask for it after this returns.
+    bool configureAgentKeymap(const SP<IKeyboard>& KEYBOARD) {
         if (!g_agentSeat || !KEYBOARD || !KEYBOARD->m_xkbKeymap)
             return false;
         // wl_keyboard's only keymap format is xkb_v1, which is what Hyprland keeps its V1 keymap for.
@@ -3032,11 +3043,25 @@ namespace {
         return BOUND.size() == op.agentKeyboards.size() && std::ranges::all_of(op.agentKeyboards, [](const auto& weak) { return weak.lock().get() != nullptr; });
     }
 
+    // Each event of a stroke goes to the window's seat keyboards with the keymap its keys were resolved on, which is
+    // sent again if anything changed it since: Hyprland sends every client the seat's keymap whenever another keyboard
+    // becomes the seat's, mid-stroke too. A client starts a new keymap with no modifiers, so the stroke's follow it
+    // before the event. Never to an XWayland window's: Xwayland would make it every X client's (resolveOnKeyboards).
+    // STROKE false is for a leave, and for what the user's side gets (a sibling surface entered again), which keep the
+    // seat's keymap.
     template <typename FN>
-    void eachKeyboard(SKeyOp& op, FN&& fn) {
+    void eachKeyboard(SKeyOp& op, FN&& fn, bool stroke = true) {
+        const auto KEYMAP = stroke && !op.x11 ? op.keymap : SP<IKeyboard>{};
         for (const auto& weak : op.keyboards) {
-            if (const auto KEYBOARD = weak.lock())
+            if (const auto KEYBOARD = weak.lock()) {
+                if (KEYMAP && (*KEYBOARD).*member(SLastKeymap{}) != KEYMAP->m_xkbKeymapV1String) {
+                    KEYBOARD->sendKeymap(KEYMAP);
+                    if (op.xkb)
+                        kbMods(*KEYBOARD, xkb_state_serialize_mods(op.xkb, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(op.xkb, XKB_STATE_MODS_LATCHED),
+                               xkb_state_serialize_mods(op.xkb, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(op.xkb, XKB_STATE_LAYOUT_EFFECTIVE));
+                }
                 fn(*KEYBOARD);
+            }
         }
         for (const auto& weak : op.agentKeyboards) {
             if (const auto KEYBOARD = weak.lock())
@@ -3050,9 +3075,37 @@ namespace {
         eachKeyboard(op, [&](auto& keyboard) { kbMods(keyboard, DEPRESSED, LATCHED, LOCKED, GROUP); });
     }
 
+    // The seat's keymap back on the stroke's seat keyboards, for the user's own keys to the client: once they are left,
+    // or before they are given the user's modifiers, which are in the seat keymap's terms. A no-op when the keys were
+    // resolved on the seat's keyboard and nothing changed it.
+    void restoreKeymap(SKeyOp& op) {
+        const auto SEAT = g_pSeatManager->m_keyboard.lock();
+        if (!SEAT)
+            return;
+        for (const auto& weak : op.keyboards) {
+            if (const auto resource = weak.lock())
+                resource->sendKeymap(SEAT);
+        }
+    }
+
+    // Why the keys can no longer go out as they were resolved, if so: the keymap of the keyboard they were resolved on
+    // was rebuilt (a layout change), or, for an XWayland window, whose keymap is never sent, the seat's keymap is no
+    // longer that one.
+    std::optional<std::string> keymapStale(const SKeyOp& op) {
+        if (!op.keymap || op.keymap->m_xkbKeymapV1String != op.keymapText)
+            return "the keymap the keys were resolved on changed";
+        if (op.x11) {
+            const auto SEAT = g_pSeatManager->m_keyboard.lock();
+            if (!SEAT || SEAT->m_xkbKeymapV1String != op.keymapText)
+                return "the active keymap changed, and an XWayland window only takes the active one";
+        }
+        return std::nullopt;
+    }
+
     // The modifiers the user's keys have given the window's client, back on the seat keyboards the stroke used (the
     // agent route, whose keyboards Hyprland never sends to, always leaves instead).
     void sendRealMods(SKeyOp& op) {
+        restoreKeymap(op);
         for (const auto& weak : op.keyboards) {
             if (const auto resource = weak.lock())
                 sendOwnMods(*resource, sentMods(resource));
@@ -3093,6 +3146,7 @@ namespace {
         if (g_keyOp->inStroke)
             endStroke(*g_keyOp);
         endLinger(*g_keyOp);
+        restoreKeymap(*g_keyOp);
         restoreClientBarrier(*g_keyOp);
         auto op = std::move(*g_keyOp);
         g_keyOp.reset();
@@ -3137,7 +3191,8 @@ namespace {
             return;
         SInputOwner agent;
         const auto  SURFACE = op.surface.lock();
-        eachKeyboard(op, [&](auto& keyboard) { kbLeave(keyboard, SURFACE); });
+        eachKeyboard(op, [&](auto& keyboard) { kbLeave(keyboard, SURFACE); }, false);
+        restoreKeymap(op);
     }
 
     // Keys this stroke holds are released and its keyboards left, or given back the user's modifiers if the window
@@ -3155,7 +3210,8 @@ namespace {
             return endStroke(op);
         }
         const auto LEFT = op.surface.lock();
-        eachKeyboard(op, [&](auto& keyboard) { kbLeave(keyboard, LEFT); });
+        eachKeyboard(op, [&](auto& keyboard) { kbLeave(keyboard, LEFT); }, false);
+        restoreKeymap(op);
         op.lingering = false;
         if (const auto SIBLING = op.sibling.lock()) {
             wl_array keys;
@@ -3165,7 +3221,7 @@ namespace {
                 if (auto* data = wl_array_add(&keys, PRESSED.size() * sizeof(uint32_t)))
                     std::ranges::copy(PRESSED, static_cast<uint32_t*>(data));
             }
-            eachKeyboard(op, [&](auto& keyboard) { kbEnter(keyboard, SIBLING, &keys); });
+            eachKeyboard(op, [&](auto& keyboard) { kbEnter(keyboard, SIBLING, &keys); }, false);
             wl_array_release(&keys);
             sendRealMods(op);
         }
@@ -3215,6 +3271,12 @@ namespace {
                     op.phase = SKeyOp::DONE;
                     return std::nullopt;
                 }
+                if (const auto STALE = keymapStale(op)) {
+                    op.error = op.next ? std::format("{}; the keys before this stroke were sent", *STALE) : *STALE;
+                    op.code  = "stale";
+                    op.phase = SKeyOp::DONE;
+                    return std::nullopt;
+                }
                 const auto SURFACE = WINDOW->wlSurface()->resource();
                 // Backpressure: the next stroke waits until the window's client has read everything sent to it, so a
                 // fast sequence never fills the client's buffer, which would make Hyprland disconnect it.
@@ -3250,8 +3312,8 @@ namespace {
                     endLinger(op);
                 }
                 if (op.agent) {
-                    if (!configureAgentKeymap()) {
-                        op.error = "the agent seat's keyboard has no keymap to give: the user's keyboard has none";
+                    if (!configureAgentKeymap(op.keymap)) {
+                        op.error = "the agent seat's keyboard has no keymap to give";
                         op.phase = SKeyOp::DONE;
                         return std::nullopt;
                     }
@@ -3344,6 +3406,11 @@ namespace {
                 // Xwayland hands keys to the X focus, which Hyprland moves when it focuses another X window.
                 if (op.x11 && op.entered && xFocus() != op.xid) {
                     op.error = "another X window took the X input focus mid-sequence";
+                    return restoreStroke(op);
+                }
+                if (const auto STALE = keymapStale(op)) {
+                    op.error = std::format("{} mid-stroke", *STALE);
+                    op.code  = "stale";
                     return restoreStroke(op);
                 }
                 const auto EVENT = op.events[op.next];
@@ -3565,19 +3632,97 @@ namespace {
         return std::nullopt;
     }
 
+    // The first keysym a key gives at its first level on KEYMAP, or NoSymbol.
+    xkb_keysym_t firstSym(xkb_keymap* keymap, uint32_t code) {
+        const xkb_keysym_t* syms = nullptr;
+        return keymap && xkb_keymap_key_get_syms_by_level(keymap, code + 8, 0, 0, &syms) > 0 ? syms[0] : XKB_KEY_NoSymbol;
+    }
+
+    // What a named key's evdev code gives the user: on their own keyboard's keymap, or on an evdev US one without one.
+    xkb_keymap* referenceKeymap() {
+        for (const auto& keyboard : g_pInputManager->m_keyboards) {
+            if (keyboard && keyboard->m_enabled && !keyboard->isVirtual() && keyboard->m_xkbKeymap)
+                return keyboard->m_xkbKeymap;
+        }
+        static xkb_keymap* fallback = [] {
+            auto*                 context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+            const xkb_rule_names NAMES{.rules = "evdev", .model = "pc105", .layout = "us", .variant = "", .options = ""};
+            auto*                 keymap  = context ? xkb_keymap_new_from_names(context, &NAMES, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+            if (context)
+                xkb_context_unref(context);
+            return keymap;
+        }();
+        return fallback;
+    }
+
+    // Whether every named key of EVENTS (an evdev code: Return, ctrl, an arrow) is that key on KEYBOARD. A real keyboard's
+    // keymap keeps evdev's codes, the user's own remaps aside, so its codes are taken as they are. A virtual keyboard's
+    // may number its keys as it likes (wtype gives the characters it types the lowest codes and has no modifier keys),
+    // so each code must give there what it gives the user.
+    bool namedKeysGiven(const KeyEvents& events, const SP<IKeyboard>& keyboard) {
+        if (!keyboard->isVirtual())
+            return true;
+        auto* reference = referenceKeymap();
+        for (const auto& event : events) {
+            if (event.kind != SKeyEvent::CODE)
+                continue;
+            const auto WANT = firstSym(reference, event.code);
+            if (WANT != XKB_KEY_NoSymbol && firstSym(keyboard->m_xkbKeymap, event.code) != WANT)
+                return false;
+        }
+        return true;
+    }
+
+    // A keymap a stroke's keymap can be sent from (sendKeymap sends the xkb_v1 one).
+    bool sendableKeymap(const SP<IKeyboard>& keyboard) {
+        return keyboard && keyboard->m_enabled && keyboard->m_xkbKeymap && keyboard->m_xkbKeymapV1FD.isValid() && !keyboard->m_xkbKeymapV1String.empty();
+    }
+
+    // Resolves EVENTS on the keyboard the user typed on last, the seat's, and sets KEYBOARD to the one they were resolved
+    // on. When no key there gives one of the characters or named keys, another of the user's keyboards that gives them
+    // all is used instead, their own before virtual ones: a virtual keyboard whose keymap holds only what it types
+    // (wtype, a dictation tool) is the seat's after each of its keys, and would turn the rest of the user's layout away.
+    // The window's client is given that keyboard's keymap for the strokes (eachKeyboard). An XWayland window keeps the
+    // seat's: Xwayland makes a keymap it gets the X server's, for every X client.
+    std::optional<std::string> resolveOnKeyboards(KeyEvents& events, SP<IKeyboard>& KEYBOARD, bool x11) {
+        const auto SEAT = g_pSeatManager->m_keyboard.lock();
+        if (!SEAT || !SEAT->m_xkbKeymap)
+            return "no keyboard";
+        const auto tryOn = [&](const SP<IKeyboard>& keyboard) -> std::optional<std::string> {
+            auto attempt = events;
+            if (const auto ERROR = resolveKeys(attempt, keyboard))
+                return ERROR;
+            if (!namedKeysGiven(events, keyboard))
+                return "a named key the keys press is not that key on the active keymap, a virtual keyboard's that holds only what it types";
+            events   = std::move(attempt);
+            KEYBOARD = keyboard;
+            return std::nullopt;
+        };
+        const auto ERROR = tryOn(SEAT);
+        if (!ERROR || x11)
+            return ERROR;
+        for (const bool VIRTUAL : {false, true}) {
+            for (const auto& other : g_pInputManager->m_keyboards) {
+                if (other != SEAT && sendableKeymap(other) && other->isVirtual() == VIRTUAL && !tryOn(other))
+                    return std::nullopt;
+            }
+        }
+        return ERROR;
+    }
+
     std::optional<std::string> startKeys(SKeyOp op, uint64_t ticket) {
         const auto WINDOW = op.window.lock();
         if (!WINDOW || !WINDOW->mapped())
             return "the window closed before its keys were sent";
-        const auto KEYBOARD = g_pSeatManager->m_keyboard.lock();
-        if (!KEYBOARD || !KEYBOARD->m_xkbKeymap)
-            return "no keyboard";
-        if (const auto ERROR = resolveKeys(op.events, KEYBOARD))
+        op.x11 = WINDOW->backend().isX11();
+        SP<IKeyboard> KEYBOARD;
+        if (const auto ERROR = resolveOnKeyboards(op.events, KEYBOARD, op.x11))
             return ERROR;
         if (op.agent && !g_agentSeat)
             return "the agent seat is not running";
         op.ticket = ticket;
-        op.x11    = WINDOW->backend().isX11();
+        op.keymap     = KEYBOARD;
+        op.keymapText = KEYBOARD->m_xkbKeymapV1String;
         op.xkb    = scratchState(KEYBOARD);
         op.locked = KEYBOARD->m_modifiersState.locked;
         g_keyOp.emplace(std::move(op));
@@ -4613,7 +4758,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     agentcursor::init();
     startAgentSeat();
-    configureAgentKeymap(); // when a keyboard is already there; each agent stroke refreshes it
+    configureAgentKeymap(g_pSeatManager->m_keyboard.lock()); // when a keyboard is already there; each agent stroke refreshes it
     g_dataSelectionHook = hook(handle, "CWlDataDevice", "setSetSelection", reinterpret_cast<void*>(&hkSelectionHandler<CWlDataDevice, g_dataSelectionHook>));
     g_primarySelectionHook = hook(handle, "CZwpPrimarySelectionDeviceV1", "setSetSelection", reinterpret_cast<void*>(&hkSelectionHandler<CZwpPrimarySelectionDeviceV1, g_primarySelectionHook>));
     selectionGuards(true);
