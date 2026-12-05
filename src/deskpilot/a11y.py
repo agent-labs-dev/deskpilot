@@ -74,7 +74,6 @@ UNNAMED_ACTION_ERROR = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dqua
 APP_GONE_ERRORS = frozenset({"org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.NameHasNoOwner"})
 NO_POSITION = -(2**31)
 EMBEDDED_OBJECT = "\ufffc"
-TEXT_LIMIT = 4000
 
 _STATE_NAMES = (
     "invalid",
@@ -697,8 +696,7 @@ def _text(bus: _Bus, destination: str, object_path: str, interfaces: tuple[str, 
         raise A11yError(f"Accessibility object {object_path} returned invalid text length: {count!r}") from exc
     if count < 0:
         raise A11yError(f"Accessibility object {object_path} returned a negative text length.")
-    length = min(count, TEXT_LIMIT)
-    if length == 0:
+    if count == 0:
         return ""
     reply = _reply_value(
         _call(
@@ -708,15 +706,12 @@ def _text(bus: _Bus, destination: str, object_path: str, interfaces: tuple[str, 
             TEXT_INTERFACE,
             "GetText",
             "ii",
-            (0, length),
+            (0, count),
         )
     )
     # AT-SPI puts U+FFFC in a text where a child element sits. The child is listed as an element of its own, so the
     # mark says nothing: a Chromium page's document was 121 of them and no words.
-    text = str(reply).replace(EMBEDDED_OBJECT, "")
-    if count > TEXT_LIMIT or len(text) > TEXT_LIMIT:
-        return text[:TEXT_LIMIT] + " [truncated]"
-    return text
+    return str(reply).replace(EMBEDDED_OBJECT, "")
 
 
 def _app_for_pid(bus: _Bus, pid: int) -> tuple[str, str]:

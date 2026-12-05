@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import subprocess
 from dataclasses import asdict, replace
@@ -444,6 +445,7 @@ class FakeGate:
 def gated_launch(tmp_path, monkeypatch, birth=987654):
     desk, fake, _, plugin = make_desk(tmp_path, monkeypatch)
     GATE.reset()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("HL_INITIAL_WORKSPACE_TOKEN", "the-terminal-s")
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     monkeypatch.setattr(desk_module, "process_birth", lambda pid: birth if pid == 5150 else None)
@@ -1523,6 +1525,29 @@ def test_a_launched_app_is_told_accessibility_is_on(tmp_path, monkeypatch):
     desk.launch(["google-chrome-stable", "--force-renderer-accessibility"])
     (gate,) = GATE.made
     assert gate.env["ACCESSIBILITY_ENABLED"] == "1"
+
+
+def test_a_launched_browser_gets_the_agent_s_own_profile(tmp_path, monkeypatch):
+    # On the user's profile, Chrome hands the launch to the user's running copy, which opens the window as its own.
+    desk, fake, _ = gated_launch(tmp_path, monkeypatch)
+    monkeypatch.delenv("CHROME_CONFIG_HOME", raising=False)
+    GATE.on_start = lambda: fake.clients.append(AGENT_CLIENT)
+    desk.launch(["google-chrome-stable"])
+    (gate,) = GATE.made
+    profile = tmp_path / "data" / "deskpilot" / "agents" / "tester" / "desktop-config" / gate.env["WAYLAND_DISPLAY"]
+    assert gate.env["CHROME_CONFIG_HOME"] == str(profile) and profile.is_dir()
+
+
+def test_a_launched_browser_has_a_profile_per_compositor(tmp_path, monkeypatch):
+    # One user-data directory cannot serve two displays: the second launch would go to the first's browser.
+    first, fake, _ = gated_launch(tmp_path, monkeypatch)
+    GATE.on_start = lambda: fake.clients.append(AGENT_CLIENT)
+    first.launch(["google-chrome-stable"])
+    monkeypatch.setattr(first.hypr, "client_env", lambda: {**os.environ, "WAYLAND_DISPLAY": "wayland-9"})
+    fake.clients.clear()
+    first.launch(["google-chrome-stable"])
+    homes = {g.env["CHROME_CONFIG_HOME"] for g in GATE.made}
+    assert len(homes) == 2
 
 
 def test_a_launched_qt_app_is_told_to_join_the_accessibility_bus(tmp_path, monkeypatch):

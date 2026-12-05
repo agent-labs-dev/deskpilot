@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - `hover --click` on Windows and macOS waits as `click` does between moving onto the target and pressing, so the app has entered the control when the press arrives. The press followed the move at once, and a Tk button on a Windows runner sometimes ignored it.
+- `elements` returns an element's whole text. It cut a long document's body at 4000 characters and marked it `[truncated]`, and no call gave the rest, so a text editor's text box could not be read past its start.
 
 - The agent cursor has a look of its own: an unnamed agent's is deskpilot's mint, and each glide leaves fast and settles onto its point, taking about half as long as before. A named agent's colour now always stays clear of the unnamed one's, also when the named agent shows first.
 
@@ -24,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - deskpilot is on the AUR as `deskpilot` (`yay -S deskpilot`). The package brings Hyprland, `grim` and the plugin's build tools with it, and each release updates it.
 - `container/Dockerfile` builds while archive.archlinux.org is unreachable: it takes its pinned Arch Linux Archive snapshot from the archive's mirror, umea.archive.pkgbuild.com, and leaves no downloaded packages in the image.
 - `windows` reports an instance whose `instances` query returns malformed JSON as `unavailable` instead of failing on the raw parse error.
+
+- `launch` starts Chrome and Chromium on the agent's own profile, so a browser the user already has open no longer takes the launch: the window opened in the user's browser, on their workspace with their focus, and `stop` left it open. The profile is one per compositor driven, since a browser on one profile takes a launch from any display.
 
 ## [0.9.0] - 2026-11-21
 
