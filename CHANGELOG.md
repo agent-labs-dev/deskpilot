@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `container/Dockerfile` builds while archive.archlinux.org is unreachable: it takes its pinned Arch Linux Archive snapshot from the archive's mirror, umea.archive.pkgbuild.com, and leaves no downloaded packages in the image.
 - `windows` reports an instance whose `instances` query returns malformed JSON as `unavailable` instead of failing on the raw parse error.
 
-- `launch` starts Chrome and Chromium on the agent's own profile, so a browser the user already has open no longer takes the launch: the window opened in the user's browser, on their workspace with their focus, and `stop` left it open.
+- `launch` starts Chrome and Chromium on the agent's own profile, so a browser the user already has open no longer takes the launch: the window opened in the user's browser, on their workspace with their focus, and `stop` left it open. The profile is one per compositor driven, since a browser on one profile takes a launch from any display.
 
 ## [0.9.0] - 2026-11-21
 

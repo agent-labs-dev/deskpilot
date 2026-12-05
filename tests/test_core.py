@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import subprocess
 from dataclasses import asdict, replace
@@ -1533,8 +1534,20 @@ def test_a_launched_browser_gets_the_agent_s_own_profile(tmp_path, monkeypatch):
     GATE.on_start = lambda: fake.clients.append(AGENT_CLIENT)
     desk.launch(["google-chrome-stable"])
     (gate,) = GATE.made
-    profile = tmp_path / "data" / "deskpilot" / "agents" / "tester" / "desktop-config"
+    profile = tmp_path / "data" / "deskpilot" / "agents" / "tester" / "desktop-config" / gate.env["WAYLAND_DISPLAY"]
     assert gate.env["CHROME_CONFIG_HOME"] == str(profile) and profile.is_dir()
+
+
+def test_a_launched_browser_has_a_profile_per_compositor(tmp_path, monkeypatch):
+    # One user-data directory cannot serve two displays: the second launch would go to the first's browser.
+    first, fake, _ = gated_launch(tmp_path, monkeypatch)
+    GATE.on_start = lambda: fake.clients.append(AGENT_CLIENT)
+    first.launch(["google-chrome-stable"])
+    monkeypatch.setattr(first.hypr, "client_env", lambda: {**os.environ, "WAYLAND_DISPLAY": "wayland-9"})
+    fake.clients.clear()
+    first.launch(["google-chrome-stable"])
+    homes = {g.env["CHROME_CONFIG_HOME"] for g in GATE.made}
+    assert len(homes) == 2
 
 
 def test_a_launched_qt_app_is_told_to_join_the_accessibility_bus(tmp_path, monkeypatch):
