@@ -70,7 +70,10 @@ are thin layers over the desk `open_desk` picks: `Desk` on Hyprland, `NativeDesk
 - A hidden action never moves the user's pointer, focus or view. Where it cannot reach a window without doing so
   (XWayland, the app under the user's pointer, a drag and drop), it is refused, never quietly run on screen.
 - Text is typed as written on the user's active keymap, resolved in the plugin, never through a fixed layout table.
-  A character no key on that keymap gives is an error, never skipped.
+  When that keymap lacks a character, or a virtual keyboard's numbers a named key (Return, ctrl) as another key, another
+  of the user's keyboards that gives every one is used, their own before virtual ones, and the window's client gets its
+  keymap for the keys (not an XWayland window, whose keymap is every X client's). A character none of them gives is an
+  error, never skipped.
 - A paste offers its text to the target window's client alone and never sets the seat's selection, so the user's
   clipboard is untouched. A client that can only read the shared clipboard (XWayland) is refused.
 - On Windows and macOS, input goes to the target window or process without moving the user's pointer or focus
